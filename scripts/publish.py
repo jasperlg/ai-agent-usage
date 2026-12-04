@@ -41,6 +41,7 @@ import ingest
 CONFIG_PATH = ingest.REPO / "config" / "shared-page.json"
 PAGE_DIR = ingest.DATA / "page"
 MAX_VALUE = 16 * 1024          # the sharing service's per-record limit
+RATE_WAIT = 61                 # a 429 says "retry in one minute"
 PAUSE = 2.5                    # each save is two gateway calls; the gateway allows 60 a minute
 
 
@@ -66,6 +67,20 @@ def cli(*args: str, stdin: str | None = None) -> dict:
         detail = run.stderr.strip().splitlines()[-1] if run.stderr.strip() else "no output"
         raise RuntimeError(f"mustry {' '.join(args[:3])}: {detail}")
     return json.loads(run.stdout)
+
+
+def put(publication: str, collection: str, key: str, value: dict, waits: int = 3) -> dict:
+    """Save one record. The gateway's limit is shared by every machine signed in as the same
+    user, so two machines backfilling at once can still hit it: then wait out the minute."""
+    for attempt in range(waits + 1):
+        try:
+            return cli("pages", "data", "put", publication, collection, key, "--file", "-", "--if-changed",
+                       stdin=json.dumps(value))
+        except RuntimeError as error:
+            if "rate_limited" not in str(error) or attempt == waits:
+                raise
+            time.sleep(RATE_WAIT)
+    raise AssertionError("unreachable")
 
 
 def day_records(machine: str) -> dict[str, dict]:
@@ -137,9 +152,7 @@ def save_collection(config: dict, collection: str, state_name: str, days: dict[s
         if i:
             time.sleep(PAUSE)
         try:
-            result = cli("pages", "data", "put", config["publication"], collection,
-                         f"{machine}:{date}", "--file", "-", "--if-changed",
-                         stdin=json.dumps(value))
+            result = put(config["publication"], collection, f"{machine}:{date}", value)
         except RuntimeError as error:
             print(f"  ! {date}: {error}")
             failures += 1

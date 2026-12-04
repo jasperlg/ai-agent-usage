@@ -36,5 +36,21 @@ class DayRecordTests(unittest.TestCase):
             self.assertEqual(publish.machine_name(None), "macbook-pro")
 
 
+class PutTests(unittest.TestCase):
+    def test_a_rate_limit_waits_and_retries_other_errors_do_not(self):
+        calls = []
+        def cli(*args, stdin=None):
+            calls.append(args)
+            if len(calls) == 1:
+                raise RuntimeError('mustry pages data put: {"code":"rate_limited","status":429}')
+            return {"changed": True}
+        with patch.object(publish, "cli", cli), patch.object(publish, "RATE_WAIT", 0):
+            self.assertEqual(publish.put("pub", "usage", "m:2026-12-04", {}), {"changed": True})
+        self.assertEqual(len(calls), 2)
+        with patch.object(publish, "cli", side_effect=RuntimeError("mustry pages data put: 413")):
+            with self.assertRaises(RuntimeError):
+                publish.put("pub", "usage", "m:2026-12-04", {})
+
+
 if __name__ == "__main__":
     unittest.main()
