@@ -66,17 +66,13 @@ const dismissed = run({...data, pricing: {...data.pricing, 'internal-model': {..
 assert.equal(dismissed.nodes['#price-note'].innerHTML, '');
 assert.match(dismissed.nodes['#tiles'].innerHTML, /100<\/b> tokens excluded/);
 assert.match(app.nodes['#tiles'].innerHTML, /\$13\.50/);
-assert.match(app.nodes['#tiles'].innerHTML, /5<\/b> sessions/);
 app.pick('agent', 'codex');
 assert.match(app.context.location.hash, /agent=codex/);
 assert.match(app.nodes['#tiles'].innerHTML, /\$12\.50/);
-assert.match(app.nodes['#tiles'].innerHTML, /3<\/b> sessions/);
 assert.match(app.nodes['#tiles'].innerHTML, /100<\/b> tokens excluded/);
 assert.match(app.nodes['#model-table'].innerHTML, /no rate/);
 assert.match(app.nodes['#model-table'].innerHTML, /Excluded/);
 assert.doesNotMatch(app.nodes['#model-table'].innerHTML, /claude-test/);
-assert.match(app.nodes['#tool-chart'].innerHTML, /CodexTool/);
-assert.doesNotMatch(app.nodes['#tool-chart'].innerHTML, /ClaudeTool/);
 assert.match(app.nodes['#heat-table'].innerHTML, /3\.0M/);
 app.pick('hero-split', 'type');
 app.pick('hero-metric', 'cost');
@@ -85,9 +81,7 @@ assert.match(app.nodes['#hero-table'].innerHTML, /\$12\.50/);
 app.pick('agent', 'claude');
 assert.equal(app.nodes['#price-note'].innerHTML, '');
 assert.match(app.nodes['#tiles'].innerHTML, /\$1\.00/);
-assert.match(app.nodes['#tiles'].innerHTML, /2<\/b> sessions/);
 assert.doesNotMatch(app.nodes['#tiles'].innerHTML, /excluded/);
-assert.doesNotMatch(app.nodes['#tool-chart'].innerHTML, /CodexTool/);
 assert.doesNotMatch(app.nodes['#proj-chart'].innerHTML, /Codex project/);
 assert.match(run(data, '#agent=codex').nodes['#tiles'].innerHTML, /\$12\.50/);
 const empty = run({...data, rows: []});
@@ -181,7 +175,6 @@ const both = run(null, '', {USAGE_SHARED: shared, MustryData: {
   await both.done;
   assert.deepEqual(seen, [['usage', undefined], ['usage', 'agent-jasper:2026-08-15']]);
   assert.match(both.nodes['#tiles'].innerHTML, /\$3\.00/);
-  assert.match(both.nodes['#tiles'].innerHTML, /5<\/b> sessions/);
   assert.match(both.nodes['#machine'].innerHTML, /Devbox/);
   assert.match(both.nodes['#machine'].innerHTML, /macbook-pro/);
   assert.doesNotMatch(both.nodes['#machine'].innerHTML, /old-box/);
@@ -190,7 +183,6 @@ const both = run(null, '', {USAGE_SHARED: shared, MustryData: {
   assert.equal(both.nodes['#price-note'].innerHTML, '');
   both.pick('machine', 'agent-jasper');
   assert.match(both.nodes['#tiles'].innerHTML, /\$1\.00/);
-  assert.match(both.nodes['#tiles'].innerHTML, /4<\/b> sessions/);
   assert.match(both.context.location.hash, /machine=agent-jasper/);
   const failing = run(null, '', {USAGE_SHARED: shared, MustryData: {list: async () => { throw new Error('Open the original share link again'); }}});
   await failing.done;
@@ -225,6 +217,7 @@ const both = run(null, '', {USAGE_SHARED: shared, MustryData: {
   assert.match(withAgents.nodes['#at-busy-table'].innerHTML, /1\.0 h/);   // one machine: its exact busy time
   withAgents.pick('proj-metric', 'agent');
   assert.match(withAgents.nodes['#proj-chart'].innerHTML, /cutroom/);
+  assert.match(withAgents.nodes['#heat-sub'].textContent, /agent running/);
   for (const node of Object.values(withAgents.nodes)) assert.doesNotMatch(node.innerHTML, /NaN|Infinity|undefined/);
   console.log('Dashboard checks passed: filters, pricing, daily/weekly/monthly totals, partial periods, calendar boundaries and the shared page.');
 })().catch(error => { console.error(error); process.exitCode = 1; });

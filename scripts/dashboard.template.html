@@ -154,7 +154,7 @@ svg { display:block; width:100%; overflow:visible; }
 /* ---- heatmap ---- */
 .heat { display:grid; grid-template-columns:34px repeat(24,1fr); gap:2px; align-items:center; }
 .heat .hl { font-size:10.5px; color:var(--muted); text-align:right; padding-right:4px; }
-.heat .cl { aspect-ratio:1; border-radius:2.5px; background:var(--surface-2); }
+.heat .cl { height:22px; border-radius:2.5px; background:var(--surface-2); }
 .heat .hh { font-size:9.5px; color:var(--muted); text-align:center; font-variant-numeric:tabular-nums; }
 .scalebar { display:flex; align-items:center; gap:8px; font-size:11.5px; color:var(--muted); margin-top:12px; }
 .scalebar .sw { width:15px; height:9px; border-radius:2px; }
@@ -281,27 +281,6 @@ footer code { background:var(--surface-2); padding:2px 6px; border-radius:5px;
   </div>
   <p class="note agent-only" id="at-note"></p>
 
-  <!-- INPUT vs OUTPUT -->
-  <div class="grid">
-    <section class="card">
-      <div class="card-hd">
-        <div>
-          <h2>Input vs output tokens per day</h2>
-          <p class="sub">Two panels, two scales &mdash; never one axis. Input volume dwarfs output,
-             so a shared scale would flatten output into an invisible sliver.</p>
-        </div>
-        <div class="card-tools">
-          <button class="ghost" data-tv="io" aria-pressed="false">Table</button>
-        </div>
-      </div>
-      <div class="card-body">
-        <div class="chart" id="io-chart"></div>
-        <div class="tv hidden" id="io-table"></div>
-        <p class="note" id="io-note"></p>
-      </div>
-    </section>
-  </div>
-
   <!-- MODEL + PROJECTS -->
   <div class="grid two">
     <section class="card">
@@ -327,18 +306,11 @@ footer code { background:var(--surface-2); padding:2px 6px; border-radius:5px;
     </section>
   </div>
 
-  <!-- TOOLS + HEATMAP -->
-  <div class="grid two">
+  <!-- WHEN YOU WORK -->
+  <div class="grid">
     <section class="card">
       <div class="card-hd">
-        <div><h2>What you used most</h2><p class="sub">Tool calls made by the agent on your behalf.</p></div>
-      </div>
-      <div class="card-body"><div id="tool-chart"></div></div>
-    </section>
-
-    <section class="card">
-      <div class="card-hd">
-        <div><h2>When you work</h2><p class="sub">Token volume by weekday and hour, local time.</p></div>
+        <div><h2>When you work</h2><p class="sub" id="heat-sub">Token volume by weekday and hour, local time.</p></div>
         <div class="card-tools">
           <button class="ghost" data-tv="heat" aria-pressed="false">Table</button>
         </div>
@@ -876,7 +848,7 @@ function renderTiles() {
   const tiles = [
     { k:`API cost per ${per}`, v:avgCost >= 100 ? money0(avgCost) : money(avgCost),
       s:unpriced ? `<b>${money(cost)}</b> in range · <b>${tok(unpriced)}</b> tokens excluded, no rate`
-                 : `<b>${money(cost)}</b> in range · <b>${pct(saved, uncached).toFixed(0)}%</b> saved by caching` },
+                 : `<b>${money(cost)}</b> in range` },
   ];
   if (A) tiles.push(
     { k:`Agent hours per ${per}`, v:fmtH(A.avgSecs),
@@ -890,8 +862,6 @@ function renderTiles() {
     { k:"Cost per agent hour", v: A.totalSecs ? money0(rows.filter(f => f.date >= A.first).reduce((n,f) => n + f.cost, 0) / (A.totalSecs/3600)) : "—",
       s: top ? `busiest: <b>${esc(top[0].split("/").pop())}</b> ${money0(top[1].cost)}` : "" });
   else tiles.push(
-    { k:"Tokens processed", v:tok(inSide+out), s:`<b>${tok(cacheRead)}</b> of it cache reads` },
-    { k:"Active days", v:String(days.size), s:`<b>${sessions}</b> sessions · <b>${nf.format(userMsgs)}</b> messages` },
     { k:"Busiest project", v:top ? esc(top[0].split("/").pop()) : "—",
       s: top ? `<b>${money0(top[1].cost)}</b> · ${pct(top[1].cost, cost).toFixed(0)}% of spend` : "" });
   $("#tiles").innerHTML = tiles.map(t =>
@@ -1015,73 +985,6 @@ function renderHero() {
     }<td>${fmt(totals.reduce((a,b) => a+b, 0))}</td></tr></tfoot></table>`;
 }
 
-/* ============================================== INPUT vs OUTPUT (2 panels) */
-function renderIO() {
-  const host = $("#io-chart"); host.innerHTML = "";
-  const days = calendarDays(), rows = slice();
-  const inp = {}, out = {};
-  days.forEach(d => { inp[d] = 0; out[d] = 0; });
-  rows.forEach(f => { inp[f.date] += f.inputSide; out[f.date] += f.output; });
-
-  const W = host.clientWidth || 900, PH = 116, GAP = 34, H = PH*2 + GAP + 22;
-  const M = { t:6, r:8, l:52 }, iw = W - M.l - M.r;
-  const svg = el("svg", { viewBox:`0 0 ${W} ${H}`, height:H, role:"img",
-    "aria-label":"Input and output tokens per day, separate scales" }, host);
-  const tip = mkTip(host);
-  const slot = iw/days.length, bw = Math.max(1, slot-2);
-  const labelEvery = Math.ceil(days.length/10);
-
-  [{ data:inp, color:CSS("--s1"), name:"Input side", top:M.t },
-   { data:out, color:CSS("--s2"), name:"Output",     top:M.t+PH+GAP }].forEach((p, pi) => {
-    const vals = days.map(d => p.data[d]);
-    const {max, ticks} = niceTicks(Math.max(...vals,1), 2);
-    const y0 = p.top + PH;
-
-    const lab = el("text", { x:M.l, y:p.top-6, class:"tick", "font-weight":"600" }, svg);
-    lab.setAttribute("fill", "var(--ink-2)");
-    lab.textContent = `${p.name} — peak ${tok(Math.max(...vals))}/day`;
-
-    ticks.forEach(v => {
-      const y = y0 - (v/max)*PH;
-      el("line", { class:"gridline", x1:M.l, x2:M.l+iw, y1:y, y2:y }, svg);
-      const tx = el("text", { class:"tick", x:M.l-8, y:y+4, "text-anchor":"end" }, svg);
-      tx.textContent = tok(v);
-    });
-    el("line", { class:"axis", x1:M.l, x2:M.l+iw, y1:y0, y2:y0 }, svg);
-
-    days.forEach((d,i) => {
-      const v = p.data[d], x = M.l + i*slot + 1;
-      if (v > 0) {
-        const h = Math.max(1, (v/max)*PH);
-        el("path", { d:barPath(x, y0-h, bw, h, 3), fill:p.color }, svg);
-      }
-      if (pi === 1 && i % labelEvery === 0) {
-        const tx = el("text", { class:"tick", x:x+bw/2, y:y0+16, "text-anchor":"middle" }, svg);
-        tx.textContent = fmtDay(d);
-      }
-      const hit = el("rect", { class:"hit", x:M.l+i*slot, y:p.top, width:slot, height:PH,
-                               tabindex:"0", role:"button",
-                               "aria-label":`${fmtFull(d)} ${p.name}: ${tok(v)}` }, svg);
-      const html = `<div class="t">${fmtFull(d)}</div>` +
-        tipRow(CSS("--s1"), "Input side", tok(inp[d])) +
-        tipRow(CSS("--s2"), "Output", tok(out[d])) +
-        `<div class="r tot"><span class="n">Ratio</span><b>${out[d] ? (inp[d]/out[d]).toFixed(0)+":1" : "—"}</b></div>`;
-      const on  = () => tip.show(html, M.l+i*slot+slot/2, p.top);
-      const off = () => tip.hide();
-      hit.addEventListener("mouseenter", on); hit.addEventListener("mouseleave", off);
-      hit.addEventListener("focus", on);      hit.addEventListener("blur", off);
-    });
-  });
-
-  const ti = Object.values(inp).reduce((a,b)=>a+b,0), to = Object.values(out).reduce((a,b)=>a+b,0);
-  $("#io-note").innerHTML = `Over this range you sent <b>${tok(ti)}</b> input-side tokens and
-    received <b>${tok(to)}</b> output — a ratio of <b>${to ? Math.round(ti/to) : 0}:1</b>.
-    That asymmetry is why prompt caching matters so much.`;
-  $("#io-table").innerHTML = `<table><thead><tr><th>Day</th><th>Input side</th><th>Output</th><th>Ratio</th></tr></thead><tbody>${
-    days.map(d => `<tr><td>${fmtFull(d)}</td><td>${inp[d]?nf.format(inp[d]):"—"}</td><td>${out[d]?nf.format(out[d]):"—"}</td><td>${out[d]?(inp[d]/out[d]).toFixed(0)+":1":"—"}</td></tr>`).join("")
-  }</tbody><tfoot><tr><td>Total</td><td>${nf.format(ti)}</td><td>${nf.format(to)}</td><td>${to?Math.round(ti/to)+":1":"—"}</td></tr></tfoot></table>`;
-}
-
 /* ============================================================ MODEL DONUT */
 function renderModels() {
   const host = $("#donut-chart"); host.innerHTML = "";
@@ -1176,31 +1079,31 @@ function renderProjects() {
   }
   rankBars($("#proj-chart"), items, fmt);
 }
-function renderTools() {
-  const {from,to} = activeDates(), t = {};
-  Object.entries(sideData().tools_daily || {}).forEach(([d,m]) => {
-    if (!dayOn(d)) return;
-    Object.entries(m).forEach(([k,n]) => t[k] = (t[k]||0) + n);
-  });
-  let items = Object.entries(t).map(([name,v]) => ({ name, v })).sort((a,b) => b.v - a.v);
-  if (items.length > 12) {
-    const rest = items.slice(12).reduce((a,i) => a+i.v, 0);
-    items = items.slice(0,12);
-    if (rest > 0) items.push({ name:`Other (${Object.keys(t).length-12} tools)`, v:rest });
-  }
-  rankBars($("#tool-chart"), items, nf.format);
-}
-
 /* =============================================================== HEATMAP */
 const DOW = ["Mon","Tue","Wed","Thu","Fri","Sat","Sun"];
 function renderHeat() {
   const {from,to} = activeDates();
   const grid = Array.from({length:7}, () => new Array(24).fill(0));
-  Object.entries(sideData().hours_daily || {}).forEach(([d,hours]) => {
+  if (HAS_AT) {
+    // Minutes with at least one agent running, merged across the selected machines.
+    const ag = state.agent === "all" ? "all" : state.agent;
+    Object.entries(AT_BY_DAY).forEach(([d, recs]) => {
+      if (!dayOn(d)) return;
+      const minutes = new Uint8Array(1440);
+      recs.filter(r => state.machine === "all" || r.machine === state.machine)
+        .forEach(r => ((r.ranges || {})[ag] || []).forEach(([a,b]) => minutes.fill(1, a, b)));
+      const dow = (parseDate(d).getDay() + 6) % 7;
+      for (let m = 0; m < 1440; m++) grid[dow][m/60|0] += minutes[m];
+    });
+  } else Object.entries(sideData().hours_daily || {}).forEach(([d,hours]) => {
     if (!dayOn(d)) return;
     const dow = (parseDate(d).getDay() + 6) % 7;          // Mon = 0
     hours.forEach((v,h) => grid[dow][h] += v);
   });
+  const fmtCell = v => HAS_AT ? fmtH(v*60) : tok(v);
+  $("#heat-sub").textContent = HAS_AT
+    ? "Time with at least one agent running, by weekday and hour, local time."
+    : "Token volume by weekday and hour, local time.";
   const max = Math.max(...grid.flat(), 1);
   const step = v => {
     if (v <= 0) return null;
@@ -1215,17 +1118,17 @@ function renderHeat() {
     html += `<div class="hl">${DOW[d]}</div>`;
     row.forEach((v,h) => {
       const c = step(v);
-      html += `<div class="cl"${c?` style="background:${c}"`:""} title="${DOW[d]} ${h}:00 — ${tok(v)} tokens"></div>`;
+      html += `<div class="cl"${c?` style="background:${c}"`:""} title="${DOW[d]} ${h}:00 — ${fmtCell(v)}${HAS_AT ? " of agent activity" : " tokens"}"></div>`;
     });
   });
   html += `</div><div class="scalebar"><span>Less</span>` +
     RAMP.map(q => `<span class="sw" style="background:${CSS(q)}"></span>`).join("") +
-    `<span>More</span><span style="margin-left:auto">peak ${tok(max)}</span></div>`;
+    `<span>More</span><span style="margin-left:auto">peak ${fmtCell(max)}</span></div>`;
   $("#heat-chart").innerHTML = html;
 
   $("#heat-table").innerHTML = `<table><thead><tr><th>Day</th>${
     Array.from({length:24},(_,h)=>`<th>${h}</th>`).join("")}<th>Total</th></tr></thead><tbody>${
-    grid.map((row,d)=>state.weekdays === "on" && d >= 5 ? "" : `<tr><td>${DOW[d]}</td>${row.map(v=>`<td>${v?tok(v):"—"}</td>`).join("")}<td>${tok(row.reduce((a,b)=>a+b,0))}</td></tr>`).join("")
+    grid.map((row,d)=>state.weekdays === "on" && d >= 5 ? "" : `<tr><td>${DOW[d]}</td>${row.map(v=>`<td>${v?fmtCell(v):"—"}</td>`).join("")}<td>${fmtCell(row.reduce((a,b)=>a+b,0))}</td></tr>`).join("")
   }</tbody></table>`;
 }
 
@@ -1239,8 +1142,8 @@ function seg(host, items, cur, onPick) {
   };
 }
 function renderAll() {
-  renderPriceNote(); renderTiles(); renderHero(); renderAgentTime(); renderIO();
-  renderModels(); renderProjects(); renderTools(); renderHeat();
+  renderPriceNote(); renderTiles(); renderHero(); renderAgentTime();
+  renderModels(); renderProjects(); renderHeat();
   const {from,to} = activeDates();
   $("#range-note").textContent = `${fmtFull(from)} – ${fmtFull(to)}${state.weekdays === "on" ? ", weekdays" : ""}`;
   writeHash();

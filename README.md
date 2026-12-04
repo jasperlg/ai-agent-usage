@@ -25,12 +25,10 @@ open dashboard.html           # look at it
   launched by agents, or opened as subagents and delegated children. The tiles
   show averages per day over complete days, the most agents at once and the API
   cost per agent hour.
-- **Input vs output per day** — two panels with two scales, deliberately not one
-  axis (input outweighs output ~240:1, so a shared scale erases output).
 - **Cost by model** — share of spend, with the rate applied to each model.
 - **Where the time went** — projects ranked by cost, tokens, messages, or agent hours.
-- **What you used most** — tool calls made on your behalf.
-- **When you work** — token volume by weekday and hour, local time.
+- **When you work** — time with at least one agent running by weekday and hour,
+  local time (token volume on the local page, which has no agent time).
 
 Every chart has a table view, the date filter scopes all of them at once, and the
 view options are encoded in the URL hash. **Weekdays only** is on by default:
