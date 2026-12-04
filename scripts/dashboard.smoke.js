@@ -29,7 +29,10 @@ const data = {
   tools_daily: {[date]: {ClaudeTool: 2, CodexTool: 3}},
 };
 
+// Most fixtures fall on weekends, so they run with weekends included; the
+// weekday filter has its own checks below.
 function run(payload = data, hash = '', extra = {}) {
+  if (!/weekdays=/.test(hash)) hash = (hash ? hash + '&' : '#') + 'weekdays=off';
   const nodes = {};
   const makeNode = () => ({
     innerHTML: '', textContent: '', dataset: {}, style: {}, children: [], attrs: {},
@@ -195,5 +198,33 @@ const both = run(null, '', {USAGE_SHARED: shared, MustryData: {
   const none = run(null, '', {USAGE_SHARED: shared, MustryData: {list: async () => ({records: [], next: null})}});
   await none.done;
   assert.match(none.context.document.body.innerHTML, /No usage data/);
+  // Agent time: a second collection, one record per machine and day, merged across machines.
+  const friday = '2026-08-14', saturday = '2026-08-15';
+  const at = (machine, d, extra = {}) => ({collection: 'agent-time', key: `${machine}:${d}`, version: 1, deleted: false,
+    updatedAt: '2026-08-15T13:00:00Z', value: {v: 1, machine, date: d,
+      secs: {claude: 7200, codex: 3600}, busy: {all: 3600, claude: 3600, codex: 1800}, peak: {all: 3, claude: 2, codex: 1},
+      ranges: {all: [[600, 660]], claude: [[600, 660]], codex: [[600, 630]]}, slots: '0'.repeat(120) + '3',
+      threads: {claude: {you: 2, sub: 4}, codex: {launched: 1}}, projects: {cutroom: {claude: 7200, codex: 3600}}, ...extra}});
+  const agentPages = {usage: [{records: [record('agent-jasper', [[friday, ...data.rows[0].slice(1)]], 1, '2026-08-15T13:00:00Z')], next: null}],
+    'agent-time': [{records: [at('agent-jasper', friday), at('macbook-pro', friday, {ranges: {all: [[630, 690]], claude: [[630, 690]], codex: []}}),
+                              at('agent-jasper', saturday)], next: null}]};
+  const withAgents = run(null, '#weekdays=on', {USAGE_SHARED: {...shared, agent_collection: 'agent-time', machines: {'agent-jasper': 'Devbox', 'macbook-pro': 'MacBook'}},
+    MustryData: {list: async (collection) => agentPages[collection][0]}});
+  await withAgents.done;
+  const tiles = withAgents.nodes['#tiles'].innerHTML;
+  assert.match(tiles, /Agent hours per weekday/);
+  assert.match(tiles, /Threads you started per weekday/);
+  const hoursTable = withAgents.nodes['#at-hours-table'].innerHTML;
+  assert.match(hoursTable, /4\.0 h/);                     // Claude: 2 h on each of two machines
+  assert.doesNotMatch(hoursTable, /Aug 15/);              // Saturday left out
+  assert.match(withAgents.nodes['#at-busy-table'].innerHTML, /1\.5 h/);   // union of 10:00-11:00 and 10:30-11:30
+  assert.match(withAgents.nodes['#at-threads-table'].innerHTML, /<td>4<\/td><td>2<\/td><td>8<\/td><td>14<\/td>/);
+  withAgents.pick('weekdays', 'off');
+  assert.match(withAgents.nodes['#at-hours-table'].innerHTML, /Aug 15/);
+  withAgents.pick('machine', 'agent-jasper');
+  assert.match(withAgents.nodes['#at-busy-table'].innerHTML, /1\.0 h/);   // one machine: its exact busy time
+  withAgents.pick('proj-metric', 'agent');
+  assert.match(withAgents.nodes['#proj-chart'].innerHTML, /cutroom/);
+  for (const node of Object.values(withAgents.nodes)) assert.doesNotMatch(node.innerHTML, /NaN|Infinity|undefined/);
   console.log('Dashboard checks passed: filters, pricing, daily/weekly/monthly totals, partial periods, calendar boundaries and the shared page.');
 })().catch(error => { console.error(error); process.exitCode = 1; });

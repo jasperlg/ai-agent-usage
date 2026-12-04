@@ -1,8 +1,12 @@
 {
   "collection": "usage",
+  "agent_collection": "agent-time",
   "machines": {
     "macbook-pro": "MacBook Pro",
     "agent-jasper": "Devbox"
+  },
+  "aliases": {
+    "mac": "macbook-pro"
   },
   "publication": "da203ab9-f837-4bb1-9ffa-1a29048f87a7"
 }

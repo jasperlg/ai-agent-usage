@@ -52,8 +52,11 @@ untouched.
 
 ## A scheduled job already does the routine case
 
-A launchd agent (`com.jasperlouage.ai-agent-usage.refresh`) runs a full rescan
-daily at 12:15 and at login, so the data is rarely more than a day stale. Check
+`scripts/refresh.sh` runs hourly at :15 on the Mac (launchd agent
+`com.jasperlouage.ai-agent-usage.refresh`) and on the devbox (systemd user timer
+`ai-agent-usage-refresh.timer`). It rescans, then `publish.py` saves this
+machine's changed days, token usage and T3 Code agent time, to the shared page.
+`refresh.sh` exits 0 even when saving fails, so read the log for `!` lines. Check
 what it has been doing before assuming a manual run is needed:
 
 ```bash

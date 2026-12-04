@@ -99,7 +99,8 @@ body {
 /* ---- cards ---- */
 .grid { display:grid; gap:16px; margin-top:16px; }
 .grid.two { grid-template-columns:1fr 1fr; }
-@media (max-width:980px){ .grid.two { grid-template-columns:1fr; } }
+.grid.three { grid-template-columns:repeat(3, minmax(0,1fr)); }
+@media (max-width:980px){ .grid.two, .grid.three { grid-template-columns:1fr; } }
 .card { background:var(--surface); border:1px solid var(--border); border-radius:16px; overflow:hidden; }
 .card-hd { display:flex; align-items:flex-start; gap:16px; padding:18px 20px 12px; flex-wrap:wrap; }
 .card-hd h2 { margin:0; font-size:14.5px; font-weight:650; letter-spacing:-.005em; }
@@ -207,6 +208,7 @@ footer code { background:var(--surface-2); padding:2px 6px; border-radius:5px;
     <div class="seg machine-filter" id="machine" role="group" aria-label="Machine"></div>
     <span class="lbl">Range</span>
     <div class="seg" id="range" role="group" aria-label="Date range"></div>
+    <div class="seg" id="weekdays" role="group" aria-label="Weekends"></div>
     <span class="meta" id="range-note" style="color:var(--muted);font-size:12.5px"></span>
   </div>
 
@@ -237,6 +239,47 @@ footer code { background:var(--surface-2); padding:2px 6px; border-radius:5px;
       </div>
     </section>
   </div>
+
+  <!-- AGENT TIME: how long agents ran, from T3 Code's turn history -->
+  <div class="grid three agent-only">
+    <section class="card">
+      <div class="card-hd">
+        <div><h2 id="at-hours-title">Agent hours</h2>
+          <p class="sub">Turns added up: parallel agents count twice.</p></div>
+        <div class="card-tools"><button class="ghost" data-tv="at-hours" aria-pressed="false">Table</button></div>
+      </div>
+      <div class="card-body">
+        <div class="legend" id="at-hours-legend"></div>
+        <div class="chart" id="at-hours-chart"></div>
+        <div class="tv hidden" id="at-hours-table"></div>
+      </div>
+    </section>
+    <section class="card">
+      <div class="card-hd">
+        <div><h2 id="at-busy-title">At least one agent working</h2>
+          <p class="sub">Each moment counted once.</p></div>
+        <div class="card-tools"><button class="ghost" data-tv="at-busy" aria-pressed="false">Table</button></div>
+      </div>
+      <div class="card-body">
+        <div class="legend" id="at-busy-legend"></div>
+        <div class="chart" id="at-busy-chart"></div>
+        <div class="tv hidden" id="at-busy-table"></div>
+      </div>
+    </section>
+    <section class="card">
+      <div class="card-hd">
+        <div><h2 id="at-threads-title">Threads started</h2>
+          <p class="sub">New T3 Code threads, by who opened them.</p></div>
+        <div class="card-tools"><button class="ghost" data-tv="at-threads" aria-pressed="false">Table</button></div>
+      </div>
+      <div class="card-body">
+        <div class="legend" id="at-threads-legend"></div>
+        <div class="chart" id="at-threads-chart"></div>
+        <div class="tv hidden" id="at-threads-table"></div>
+      </div>
+    </section>
+  </div>
+  <p class="note agent-only" id="at-note"></p>
 
   <!-- INPUT vs OUTPUT -->
   <div class="grid">
@@ -273,7 +316,7 @@ footer code { background:var(--surface-2); padding:2px 6px; border-radius:5px;
 
     <section class="card">
       <div class="card-hd">
-        <div><h2>Where the time went</h2><p class="sub">Projects ranked by API-equivalent cost.</p></div>
+        <div><h2>Where the time went</h2><p class="sub" id="proj-sub">Projects ranked by API-equivalent cost.</p></div>
         <div class="card-tools">
           <div class="seg" id="proj-metric" role="group" aria-label="Project metric"></div>
         </div>
@@ -326,14 +369,19 @@ footer code { background:var(--surface-2); padding:2px 6px; border-radius:5px;
 /* The published page has no inlined data: each machine saves one shared-data
    record per day (key "<machine>:<date>"), and the page assembles them here
    into the same payload shape ingest.py inlines. */
-async function loadShared(cfg) {
+async function listAll(collection) {
   const records = [];
   for (let after = ""; ;) {
-    const page = await window.MustryData.list(cfg.collection, after ? {limit:100, after} : {limit:100});
+    const page = await window.MustryData.list(collection, after ? {limit:100, after} : {limit:100});
     records.push(...page.records.filter(r => !r.deleted));
     if (!page.next) break;
     after = page.next;
   }
+  return records;
+}
+async function loadShared(cfg) {
+  const [records, agentRecords] = await Promise.all([listAll(cfg.collection),
+    cfg.agent_collection ? listAll(cfg.agent_collection) : []]);
   const columns = ["date","project","model","input","output","cache_write_5m","cache_write_1h",
                    "cache_read","messages","agent","machine"];
   const rows = [], side = {}, machines = {}, pricing = {};
@@ -353,10 +401,15 @@ async function loadShared(cfg) {
     });
   });
   if (!rows.length) return null;
+  const agent_time = agentRecords.map(({value, updatedAt}) => {
+    const m = machines[value.machine] || (machines[value.machine] = {id: value.machine, updatedAt});
+    m.agentUpdatedAt = !m.agentUpdatedAt || updatedAt > m.agentUpdatedAt ? updatedAt : m.agentUpdatedAt;
+    return value;
+  });
   rows.sort((a,b) => a[0] < b[0] ? -1 : a[0] > b[0] ? 1 : 0);
   const dates = rows.map(r => r[0]);
   return {
-    shared: true, columns, rows, side, pricing,
+    shared: true, columns, rows, side, pricing, agent_time,
     machines: Object.values(machines).sort((a,b) => a.id < b.id ? -1 : 1)
       .map(m => ({...m, label: cfg.machines[m.id] || m.id})),
     generated_at: Object.values(machines).map(m => m.updatedAt).sort().at(-1),
@@ -498,10 +551,10 @@ const RANGES = [
   {id:"all", label:"All time"},
 ];
 /* Keep view options in the URL; each visit starts with 30 days and cost. */
-const state = { agent:"all", machine:"all", range:"30", split:"model", metric:"cost", period:"auto", proj:"cost", theme:"dark" };
+const state = { agent:"all", machine:"all", range:"30", weekdays:"on", split:"model", metric:"cost", period:"auto", proj:"cost", theme:"dark" };
 const ALLOWED = {
   agent:["all","claude","codex"], machine:["all", ...MACHINES.map(m => m.id)], range: RANGES.map(r => r.id), split:["model","type"],
-  metric:["tokens","cost"], proj:["cost","tokens","messages"], theme:["dark","light"],
+  weekdays:["on","off"], metric:["tokens","cost"], proj:["cost","tokens","messages","agent"], theme:["dark","light"],
   period:["auto","day","week","month"],
 };
 (function readHash() {
@@ -520,11 +573,19 @@ function activeDates() {
   if (state.range === "all") return { from: ALL_DATES[0], to: LAST };
   return { from: addDays(LAST, -(Number(state.range)-1)), to: LAST };
 }
+const isWeekend = d => { const w = parseDate(d).getDay(); return w === 0 || w === 6; };
+/* "Weekdays only" leaves Saturdays and Sundays out of every chart, total and average. */
+const dayOn = d => { const {from,to} = activeDates();
+  return d >= from && d <= to && !(state.weekdays === "on" && isWeekend(d)); };
 function calendarDays() {
   const {from, to} = activeDates(), out = [];
-  for (let d = from; d <= to; d = addDays(d,1)) out.push(d);
+  for (let d = from; d <= to; d = addDays(d,1)) if (dayOn(d)) out.push(d);
   return out;
 }
+/* Averages count complete days only: today is still running. */
+const TODAY = (() => { const n = new Date();
+  return `${n.getFullYear()}-${String(n.getMonth()+1).padStart(2,"0")}-${String(n.getDate()).padStart(2,"0")}`; })();
+const avgDays = () => calendarDays().filter(d => d < TODAY);
 function timePeriods() {
   const days = calendarDays();
   const unit = state.period === "auto"
@@ -542,10 +603,15 @@ function timePeriods() {
     month:"short", day:"numeric", year:"numeric" });
   const periods = [...buckets.values()].map(p => {
     const d = parseDate(p.key);
-    const fullEnd = unit === "month"
+    let fullEnd = unit === "month"
       ? `${d.getFullYear()}-${String(d.getMonth()+1).padStart(2,"0")}-${new Date(d.getFullYear(),d.getMonth()+1,0).getDate()}`
       : unit === "week" ? addDays(p.key,6) : p.key;
-    const partial = p.from !== p.key || p.to !== fullEnd;
+    let fullStart = p.key;
+    if (state.weekdays === "on") {          // a period without its weekend is still complete
+      while (isWeekend(fullEnd)) fullEnd = addDays(fullEnd, -1);
+      while (isWeekend(fullStart)) fullStart = addDays(fullStart, 1);
+    }
+    const partial = p.from !== fullStart || p.to !== fullEnd;
     const monthLabel = d.toLocaleDateString("en-US", {month:"short", year:"numeric"});
     const dates = p.from === p.to ? fullDate(p.from) : `${fullDate(p.from)} to ${fullDate(p.to)}`;
     const label = unit === "month" && !partial ? monthLabel
@@ -558,7 +624,7 @@ function timePeriods() {
   });
   return {unit, periods, keysByDay};
 }
-const inRange = f => { const {from,to} = activeDates(); return f.date >= from && f.date <= to; };
+const inRange = f => dayOn(f.date);
 const slice = () => FACTS.filter(f => inRange(f) && (state.agent === "all" || f.agent === state.agent)
   && (state.machine === "all" || f.machine === state.machine));
 /* Per-day side stats summed over the machines and agents the filters select. */
@@ -636,6 +702,154 @@ function renderPriceNote() {
     `<code>config/pricing.json</code>, then run <code>${redo}</code>.`;
 }
 
+/* ============================================================ AGENT TIME */
+/* One record per machine and day, from each machine's T3 Code turn history
+   (scripts/agent_time.py). One machine's busy time and peak are exact; for
+   several machines the page merges their busy minutes, and adds up their
+   5-minute peaks, because two machines' agents overlap in time. */
+const AT = (D.agent_time || []).filter(r => r && r.v === 1);
+const HAS_AT = AT.length > 0;
+const AT_BY_DAY = {};
+AT.forEach(r => (AT_BY_DAY[r.date] ||= []).push(r));
+const AGENT_SERIES = [
+  {id:"claude", label:"Claude", c:"--s1"},
+  {id:"codex",  label:"Codex",  c:"--s2"},
+];
+const ORIGINS = [
+  {id:"you",      label:"By you",                c:"--s4"},
+  {id:"launched", label:"Launched by agents",    c:"--s7"},
+  {id:"sub",      label:"Subagents and children", c:"--s5"},
+];
+const DIGITS = "0123456789abcdefghijklmnopqrstuvwxyz";
+function agentDay(date) {
+  const recs = (AT_BY_DAY[date] || []).filter(r => state.machine === "all" || r.machine === state.machine);
+  const ag = state.agent === "all" ? "all" : state.agent;
+  const pick = o => state.agent === "all" ? Object.values(o || {}).reduce((a,b) => a+b, 0) : (o || {})[state.agent] || 0;
+  const out = { secs:{claude:0, codex:0}, busy:0, peak:0, threads:{you:0, launched:0, sub:0}, projects:{} };
+  recs.forEach(r => {
+    AGENT_SERIES.forEach(a => { if (state.agent === "all" || state.agent === a.id) out.secs[a.id] += (r.secs || {})[a.id] || 0; });
+    Object.entries(r.threads || {}).forEach(([a, o]) => {
+      if (state.agent !== "all" && a !== state.agent) return;
+      ORIGINS.forEach(x => out.threads[x.id] += o[x.id] || 0);
+    });
+    Object.entries(r.projects || {}).forEach(([name, by]) => out.projects[name] = (out.projects[name] || 0) + pick(by));
+  });
+  if (recs.length === 1) {
+    out.busy = (recs[0].busy || {})[ag] || 0;
+    out.peak = (recs[0].peak || {})[ag] || 0;
+  } else if (recs.length > 1) {
+    const minutes = new Uint8Array(1440);
+    recs.forEach(r => ((r.ranges || {})[ag] || []).forEach(([a,b]) => minutes.fill(1, a, b)));
+    out.busy = minutes.reduce((a,b) => a+b, 0) * 60;
+    if (ag === "all") {
+      for (let k = 0; k < 288; k++)
+        out.peak = Math.max(out.peak, recs.reduce((a,r) => a + DIGITS.indexOf((r.slots || "")[k] || "0"), 0));
+    } else out.peak = Math.max(...recs.map(r => (r.peak || {})[ag] || 0));
+  }
+  return out;
+}
+const fmtH = s => { const h = s/3600; return h >= 100 ? `${Math.round(h)} h` : h >= 1 ? `${h.toFixed(1)} h` : `${Math.round(s/60)} min`; };
+const fmtN = v => Number.isInteger(v) ? nf.format(v) : v.toFixed(1);
+function agentSummary() {
+  const days = calendarDays().map(d => ({date:d, ...agentDay(d)}));
+  // Average from the first day this selection has agent data, so an older range is not diluted.
+  const first = AT.filter(r => state.machine === "all" || r.machine === state.machine).map(r => r.date).sort()[0] || TODAY;
+  const done = days.filter(d => d.date < TODAY && d.date >= first), n = done.length || 1;
+  const sum = (arr, f) => arr.reduce((a,d) => a + f(d), 0);
+  const secs = d => d.secs.claude + d.secs.codex;
+  const top = days.reduce((a,d) => d.peak > a.peak ? d : a, {peak:0});
+  return { days, done, n, first,
+    avgSecs: sum(done, secs)/n, avgClaude: sum(done, d => d.secs.claude)/n, avgCodex: sum(done, d => d.secs.codex)/n,
+    avgBusy: sum(done, d => d.busy)/n, avgYou: sum(done, d => d.threads.you)/n,
+    avgAgents: sum(done, d => d.threads.launched + d.threads.sub)/n,
+    totalSecs: sum(days, secs), totalBusy: sum(days, d => d.busy), peak: top };
+}
+
+/* Stacked bars over the shared periods: the same mark specs as the hero chart. */
+function periodBars(id, series, valueOf, fmt, opts={}) {
+  const host = $(`#${id}-chart`); host.innerHTML = "";
+  const {unit, periods, keysByDay} = timePeriods();
+  const by = {};
+  periods.forEach(p => { by[p.key] = {}; series.forEach(s => by[p.key][s.id] = 0); });
+  calendarDays().forEach(d => { const v = valueOf(d); series.forEach(s => by[keysByDay.get(d)][s.id] += v[s.id] || 0); });
+  const totals = periods.map(p => series.reduce((a,s) => a + by[p.key][s.id], 0));
+  const div = opts.div || 1;                     // ticks in display units (hours), not seconds
+  const nt = niceTicks(Math.max(...totals, div) / div, 3);
+  const max = nt.max * div, ticks = nt.ticks.map(v => v * div);
+  const W = host.clientWidth || 420, H = 190, M = { t:8, r:6, b:24, l:40 };
+  const iw = W - M.l - M.r, ih = H - M.t - M.b;
+  const svg = el("svg", { viewBox:`0 0 ${W} ${H}`, height:H, role:"img", "aria-label":opts.aria || id }, host);
+  ticks.forEach(v => {
+    const y = M.t + ih - (v/max)*ih;
+    el("line", { class:"gridline", x1:M.l, x2:M.l+iw, y1:y, y2:y }, svg);
+    el("text", { class:"tick", x:M.l-6, y:y+4, "text-anchor":"end" }, svg).textContent = opts.tick ? opts.tick(v) : fmtN(v);
+  });
+  el("line", { class:"axis", x1:M.l, x2:M.l+iw, y1:M.t+ih, y2:M.t+ih }, svg);
+  const slot = iw / Math.max(1, periods.length), bw = Math.max(1, slot - 2);
+  const tip = mkTip(host);
+  const labelEvery = Math.ceil(periods.length / Math.max(2, Math.floor(iw / 62)));
+  periods.forEach((p, i) => {
+    const x = M.l + i*slot + 1;
+    if (i % labelEvery === 0)
+      el("text", { class:"tick", x:x+bw/2, y:M.t+ih+16, "text-anchor":"middle" }, svg).textContent = p.tick;
+    const band = el("rect", { class:"band", x:M.l+i*slot, y:M.t, width:slot, height:ih }, svg);
+    let acc = 0;
+    const stack = series.map(s => ({ s, v:by[p.key][s.id] })).filter(o => o.v > 0);
+    stack.forEach((o, j) => {
+      const h = (o.v/max)*ih, y = M.t + ih - acc - h;
+      acc += h;
+      const hh = Math.max(0.8, h - (j > 0 ? 2 : 0));
+      if (j === stack.length-1) el("path", { d:barPath(x, y, bw, hh, 4), fill:CSS(o.s.c) }, svg);
+      else el("rect", { x, y, width:bw, height:hh, fill:CSS(o.s.c) }, svg);
+    });
+    const html = `<div class="t">${p.label}</div>` +
+      (stack.length ? stack.slice().reverse().map(o => tipRow(CSS(o.s.c), o.s.label, fmt(o.v))).join("")
+                    : `<div class="r"><span class="n">No activity</span></div>`) +
+      (stack.length > 1 ? `<div class="r tot"><span class="n">Total</span><b>${fmt(totals[i])}</b></div>` : "") +
+      (opts.extra ? opts.extra(p, by[p.key]) : "");
+    const hit = el("rect", { class:"hit", x:M.l+i*slot, y:M.t, width:slot, height:ih, tabindex:"0", role:"button",
+                             "aria-label":`${p.label}: ${fmt(totals[i])}` }, svg);
+    const on  = () => { band.classList.add("on"); tip.show(html, M.l + i*slot + slot/2, M.t + ih - acc); };
+    const off = () => { band.classList.remove("on"); tip.hide(); };
+    hit.addEventListener("mouseenter", on); hit.addEventListener("mouseleave", off);
+    hit.addEventListener("focus", on);      hit.addEventListener("blur", off);
+  });
+  const seriesTotals = {};
+  series.forEach(s => seriesTotals[s.id] = periods.reduce((a,p) => a + by[p.key][s.id], 0));
+  $(`#${id}-legend`).innerHTML = series.length < 2 ? "" : series
+    .map(s => `<span class="it"><span class="sw" style="background:${CSS(s.c)}"></span>${esc(s.label)} <b>${fmt(seriesTotals[s.id])}</b></span>`).join("");
+  $(`#${id}-table`).innerHTML = `<table><thead><tr><th>${{day:"Day",week:"Week",month:"Month"}[unit]}</th>${
+    series.map(s => `<th>${esc(s.label)}</th>`).join("")}${series.length > 1 ? "<th>Total</th>" : ""}</tr></thead><tbody>${
+    periods.map((p,i) => `<tr><td>${p.label}</td>${series.map(s => `<td>${fmt(by[p.key][s.id])}</td>`).join("")}${
+      series.length > 1 ? `<td>${fmt(totals[i])}</td>` : ""}</tr>`).join("")}</tbody></table>`;
+  return unit;
+}
+function renderAgentTime() {
+  document.querySelectorAll(".agent-only").forEach(n => n.classList.toggle("hidden", !HAS_AT));
+  if (!HAS_AT) return;
+  const per = {day:"day", week:"week", month:"month"};
+  const series = AGENT_SERIES.filter(a => state.agent === "all" || state.agent === a.id);
+  const hrs = s => fmtH(s), cache = {};
+  const day = d => cache[d] ||= agentDay(d);
+  const unit = periodBars("at-hours", series, d => day(d).secs, hrs,
+    { tick: v => `${+(v/3600).toFixed(1)} h`, div: 3600, aria:"Agent hours per period" });
+  periodBars("at-busy", [{id:"busy", label:"At least one agent working", c:"--s3"}], d => ({busy: day(d).busy}), hrs,
+    { tick: v => `${+(v/3600).toFixed(1)} h`, div: 3600, aria:"Hours with at least one agent working",
+      extra: (p) => { let peak = 0, secs = 0, busy = 0;
+        for (let d = p.from; d <= p.to; d = addDays(d,1)) if (dayOn(d)) { const x = day(d); peak = Math.max(peak, x.peak); secs += x.secs.claude + x.secs.codex; busy += x.busy; }
+        return tipRow(null, "Agents in parallel", busy ? `${(secs/busy).toFixed(1)}×` : "–") + tipRow(null, "Most at once", String(peak)); } });
+  periodBars("at-threads", ORIGINS, d => day(d).threads, v => nf.format(v), { aria:"Threads started per period" });
+  $("#at-hours-title").textContent = `Agent hours per ${per[unit]}`;
+  $("#at-busy-title").textContent = `Any agent working, per ${per[unit]}`;
+  $("#at-threads-title").textContent = `Threads started per ${per[unit]}`;
+  const since = MACHINES.map(m => { const d = AT.filter(r => r.machine === m.id).map(r => r.date).sort()[0];
+    return d ? `${m.label} since ${fmtDay(d)}` : null; }).filter(Boolean).join(", ");
+  $("#at-note").innerHTML = `Agent time comes from T3 Code's turn history on each machine (${since}); ` +
+    `sessions started outside T3 Code are not in it. Native Claude subagents run inside their parent turn. ` +
+    `Turns stuck in "running" for over 12 hours are left out, and failed or cancelled turns count at most 2 hours.` +
+    (state.weekdays === "on" ? " Weekends are left out." : "");
+}
+
 /* ============================================================= STAT TILES */
 function renderTiles() {
   const rows = slice(), days = new Set(rows.map(r => r.date));
@@ -645,28 +859,41 @@ function renderTiles() {
   const cacheRead = sum("cache_read");
   const {from,to} = activeDates();
   let sessions = 0, userMsgs = 0;
-  Object.entries(sideData().sessions_daily || {}).forEach(([d,n]) => { if (d>=from && d<=to) sessions += n; });
-  Object.entries(sideData().user_messages_daily || {}).forEach(([d,n]) => { if (d>=from && d<=to) userMsgs += n; });
+  Object.entries(sideData().sessions_daily || {}).forEach(([d,n]) => { if (dayOn(d)) sessions += n; });
+  Object.entries(sideData().user_messages_daily || {}).forEach(([d,n]) => { if (dayOn(d)) userMsgs += n; });
 
   const top = Object.entries(groupSum(rows, f => f.project)).sort((a,b) => b[1].cost - a[1].cost)[0];
   const perDay = days.size ? cost/days.size : 0;
   const saved = uncached - cost;
   const unpriced = rows.filter(f => rateOf(f.model).unpriced).reduce((n,f) => n + f.total, 0);
 
+  const firstCost = [...days].sort()[0] || TODAY;
+  const costN = avgDays().filter(d => d >= firstCost).length || 1;
+  const avgCost = rows.filter(f => f.date < TODAY).reduce((a,f) => a + f.cost, 0) / costN;
+  const per = state.weekdays === "on" ? "weekday" : "day";
+  const A = HAS_AT ? agentSummary() : null;
+  const span = A && A.done.length ? `${A.done.length} ${per}s to ${fmtDay(A.done.at(-1).date)}` : "";
   const tiles = [
-    { k:"API-equivalent cost", v:money(cost),
-      s:unpriced ? `<b>${tok(unpriced)}</b> tokens excluded, no rate` : `<b>${money0(perDay)}</b> per active day` },
-    { k:"Tokens processed", v:tok(inSide+out),
-      s:`<b>${tok(cacheRead)}</b> of it cache reads` },
-    { k:"Output tokens", v:tok(out),
-      s:`<b>${pct(out, inSide+out).toFixed(2)}%</b> of volume, <b>${pct(rows.reduce((a,f)=>a+f.output*rateOf(f.model).output/1e6,0), cost).toFixed(0)}%</b> of cost` },
-    { k:"Saved by caching", v:money0(saved),
-      s:`<b>${pct(saved, uncached).toFixed(1)}%</b> off the uncached price` },
-    { k:"Active days", v:String(days.size),
-      s:`<b>${sessions}</b> sessions · <b>${nf.format(userMsgs)}</b> messages` },
-    { k:"Busiest project", v:top ? esc(top[0].split("/").pop()) : "—",
-      s: top ? `<b>${money0(top[1].cost)}</b> · ${pct(top[1].cost, cost).toFixed(0)}% of spend` : "" },
+    { k:`API cost per ${per}`, v:avgCost >= 100 ? money0(avgCost) : money(avgCost),
+      s:unpriced ? `<b>${money(cost)}</b> in range · <b>${tok(unpriced)}</b> tokens excluded, no rate`
+                 : `<b>${money(cost)}</b> in range · <b>${pct(saved, uncached).toFixed(0)}%</b> saved by caching` },
   ];
+  if (A) tiles.push(
+    { k:`Agent hours per ${per}`, v:fmtH(A.avgSecs),
+      s: state.agent === "all" ? `Claude <b>${fmtH(A.avgClaude)}</b> · Codex <b>${fmtH(A.avgCodex)}</b>` : span },
+    { k:"At least one agent working", v:fmtH(A.avgBusy),
+      s:`per ${per} · <b>${A.avgBusy ? (A.avgSecs/A.avgBusy).toFixed(1) : "0"}×</b> agents in parallel` },
+    { k:`Threads you started per ${per}`, v:A.avgYou.toFixed(1),
+      s:`plus <b>${A.avgAgents.toFixed(1)}</b> started by agents` },
+    { k:"Most agents at once", v:String(A.peak.peak || 0),
+      s: A.peak.date ? `on ${fmtFull(A.peak.date)}` : "" },
+    { k:"Cost per agent hour", v: A.totalSecs ? money0(rows.filter(f => f.date >= A.first).reduce((n,f) => n + f.cost, 0) / (A.totalSecs/3600)) : "—",
+      s: top ? `busiest: <b>${esc(top[0].split("/").pop())}</b> ${money0(top[1].cost)}` : "" });
+  else tiles.push(
+    { k:"Tokens processed", v:tok(inSide+out), s:`<b>${tok(cacheRead)}</b> of it cache reads` },
+    { k:"Active days", v:String(days.size), s:`<b>${sessions}</b> sessions · <b>${nf.format(userMsgs)}</b> messages` },
+    { k:"Busiest project", v:top ? esc(top[0].split("/").pop()) : "—",
+      s: top ? `<b>${money0(top[1].cost)}</b> · ${pct(top[1].cost, cost).toFixed(0)}% of spend` : "" });
   $("#tiles").innerHTML = tiles.map(t =>
     `<div class="tile"><div class="k">${t.k}</div><div class="v">${t.v}</div><div class="s">${t.s}</div></div>`
   ).join("");
@@ -697,7 +924,7 @@ function renderHero() {
   $("#hero-title").textContent = `${state.metric === "cost" ? "API cost" : "Token consumption"} per ${unit}`;
   seg($("#hero-period"),
     [{id:"auto",label:`Auto (${unit})`},{id:"day",label:"Day"},{id:"week",label:"Week"},{id:"month",label:"Month"}],
-    state.period, v => { state.period = v; renderHero(); writeHash(); });
+    state.period, v => { state.period = v; renderHero(); renderAgentTime(); writeHash(); });
   const fmt = state.metric === "cost" ? money : tok;
 
   const byPeriod = {};
@@ -922,6 +1149,19 @@ function rankBars(host, items, fmt) {
     </div>`).join("")}</div>`;
 }
 function renderProjects() {
+  if (state.proj === "agent" && HAS_AT) {
+    const t = {};
+    calendarDays().forEach(d => Object.entries(agentDay(d).projects).forEach(([k,v]) => t[k] = (t[k] || 0) + v));
+    let items = Object.entries(t).map(([name, v]) => ({ name, v })).filter(i => i.v > 0).sort((a,b) => b.v - a.v);
+    if (items.length > 12) {
+      const rest = items.slice(12).reduce((a,i) => a + i.v, 0);
+      items = items.slice(0,12).concat([{ name:`Other (${Object.keys(t).length-12} projects)`, v:rest }]);
+    }
+    $("#proj-sub").textContent = "T3 Code projects ranked by agent hours.";
+    rankBars($("#proj-chart"), items, fmtH);
+    return;
+  }
+  $("#proj-sub").textContent = `Projects ranked by ${state.proj === "cost" ? "API-equivalent cost" : state.proj}.`;
   const g = groupSum(slice(), f => f.project);
   const key = state.proj;
   const fmt = key === "cost" ? money : (key === "messages" ? nf.format : tok);
@@ -939,7 +1179,7 @@ function renderProjects() {
 function renderTools() {
   const {from,to} = activeDates(), t = {};
   Object.entries(sideData().tools_daily || {}).forEach(([d,m]) => {
-    if (d < from || d > to) return;
+    if (!dayOn(d)) return;
     Object.entries(m).forEach(([k,n]) => t[k] = (t[k]||0) + n);
   });
   let items = Object.entries(t).map(([name,v]) => ({ name, v })).sort((a,b) => b.v - a.v);
@@ -957,7 +1197,7 @@ function renderHeat() {
   const {from,to} = activeDates();
   const grid = Array.from({length:7}, () => new Array(24).fill(0));
   Object.entries(sideData().hours_daily || {}).forEach(([d,hours]) => {
-    if (d < from || d > to) return;
+    if (!dayOn(d)) return;
     const dow = (parseDate(d).getDay() + 6) % 7;          // Mon = 0
     hours.forEach((v,h) => grid[dow][h] += v);
   });
@@ -971,6 +1211,7 @@ function renderHeat() {
     Array.from({length:24}, (_,h) => `<div class="hh">${h%3===0?h:""}</div>`).join("") + `</div>`;
   html += `<div class="heat" style="margin-top:3px">`;
   grid.forEach((row, d) => {
+    if (state.weekdays === "on" && d >= 5) return;
     html += `<div class="hl">${DOW[d]}</div>`;
     row.forEach((v,h) => {
       const c = step(v);
@@ -984,7 +1225,7 @@ function renderHeat() {
 
   $("#heat-table").innerHTML = `<table><thead><tr><th>Day</th>${
     Array.from({length:24},(_,h)=>`<th>${h}</th>`).join("")}<th>Total</th></tr></thead><tbody>${
-    grid.map((row,d)=>`<tr><td>${DOW[d]}</td>${row.map(v=>`<td>${v?tok(v):"—"}</td>`).join("")}<td>${tok(row.reduce((a,b)=>a+b,0))}</td></tr>`).join("")
+    grid.map((row,d)=>state.weekdays === "on" && d >= 5 ? "" : `<tr><td>${DOW[d]}</td>${row.map(v=>`<td>${v?tok(v):"—"}</td>`).join("")}<td>${tok(row.reduce((a,b)=>a+b,0))}</td></tr>`).join("")
   }</tbody></table>`;
 }
 
@@ -998,10 +1239,10 @@ function seg(host, items, cur, onPick) {
   };
 }
 function renderAll() {
-  renderPriceNote(); renderTiles(); renderHero(); renderIO();
+  renderPriceNote(); renderTiles(); renderHero(); renderAgentTime(); renderIO();
   renderModels(); renderProjects(); renderTools(); renderHeat();
   const {from,to} = activeDates();
-  $("#range-note").textContent = `${fmtFull(from)} – ${fmtFull(to)}`;
+  $("#range-note").textContent = `${fmtFull(from)} – ${fmtFull(to)}${state.weekdays === "on" ? ", weekdays" : ""}`;
   writeHash();
 }
 function mountControls() {
@@ -1017,6 +1258,10 @@ function mountControls() {
   const bindRange = () => seg($("#range"), RANGES, state.range, v => {
     state.range = v; bindRange(); renderAll(); });
   bindRange();
+  const bindWeekdays = () => seg($("#weekdays"),
+    [{id:"on",label:"Weekdays only"},{id:"off",label:"Include weekends"}], state.weekdays,
+    v => { state.weekdays = v; bindWeekdays(); renderAll(); });
+  bindWeekdays();
 
   const bindSplit = () => seg($("#hero-split"),
     [{id:"model",label:"By model"},{id:"type",label:"By token type"}], state.split,
@@ -1029,7 +1274,8 @@ function mountControls() {
   bindMetric();
 
   const bindProj = () => seg($("#proj-metric"),
-    [{id:"cost",label:"Cost"},{id:"tokens",label:"Tokens"},{id:"messages",label:"Messages"}],
+    [{id:"cost",label:"Cost"},{id:"tokens",label:"Tokens"},{id:"messages",label:"Messages"},
+     ...(HAS_AT ? [{id:"agent",label:"Agent hours"}] : [])],
     state.proj, v => { state.proj = v; bindProj(); renderProjects(); writeHash(); });
   bindProj();
 
@@ -1065,8 +1311,8 @@ $("#hdr-meta").textContent =
   `${fmtDay(D.range.start)} – ${fmtDay(D.range.end)} · ${D.rows.length} daily records`;
 const when = d => new Date(d).toLocaleString("en-US",{dateStyle:"medium",timeStyle:"short"});
 $("#foot-meta").innerHTML = (D.shared
-  ? `Each machine saves its own usage every hour. Last saved: ${MACHINES.map(m =>
-      `${esc(m.label)} ${when(m.updatedAt)}`).join(" · ")}.`
+  ? `Each machine saves its own usage and agent time every hour. Last saved: ${MACHINES.map(m =>
+      `${esc(m.label)} ${when(m.updatedAt)}${m.agentUpdatedAt ? ` (agent time ${when(m.agentUpdatedAt)})` : ""}`).join(" · ")}.`
   : `Generated ${when(gen)} from
    ${D.months.length} month file${D.months.length>1?"s":""} in <code>data/monthly/</code>.`) + `
    Costs estimate standard short-context API pricing for Claude Code and Codex.

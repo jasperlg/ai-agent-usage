@@ -19,22 +19,30 @@ open dashboard.html           # look at it
   for up to 45 days, weekly bars for up to 180 days, and monthly bars for longer
   ranges. Weeks start on Monday; months follow the calendar. Partial periods
   show only dates inside the filter and are marked in tooltips and the table.
+- **Agent time** (shared page only), from each machine's T3 Code turn history:
+  agent hours (every turn added up, so parallel agents count twice), hours with
+  at least one agent working (each moment once), and threads started by you,
+  launched by agents, or opened as subagents and delegated children. The tiles
+  show averages per day over complete days, the most agents at once and the API
+  cost per agent hour.
 - **Input vs output per day** — two panels with two scales, deliberately not one
   axis (input outweighs output ~240:1, so a shared scale erases output).
 - **Cost by model** — share of spend, with the rate applied to each model.
-- **Where the time went** — projects ranked by cost, tokens, or messages.
+- **Where the time went** — projects ranked by cost, tokens, messages, or agent hours.
 - **What you used most** — tool calls made on your behalf.
 - **When you work** — token volume by weekday and hour, local time.
 
 Every chart has a table view, the date filter scopes all of them at once, and the
-view options are encoded in the URL hash. Each visit starts with the 30-day
-filter and Cost selected. You can change both while viewing the dashboard.
+view options are encoded in the URL hash. **Weekdays only** is on by default:
+Saturdays and Sundays then drop out of every chart, total and average. Each
+visit starts with the 30-day filter and Cost selected. You can change both while viewing the dashboard.
 
 ## Layout
 
 ```
 config/pricing.json           per-model $/M-token rates + cache multipliers  (edit this)
 scripts/ingest.py             transcript scanner and aggregator
+scripts/agent_time.py         agent time and threads from T3 Code's database
 scripts/dashboard.template.html  dashboard source                        (edit this)
 data/monthly/YYYY-MM.json     durable per-month aggregates               (generated)
 data/usage.json               readable payload, for diffing              (generated)
@@ -168,19 +176,34 @@ python3 scripts/publish.py             # save them (refresh.sh does this hourly)
 python3 scripts/publish.py --page      # republish the page: template or pricing changed
 ```
 
-`config/shared-page.json` names the publication, the collection and a label per
+Agent time goes to a second collection, `agent-time`, with the same keys and the
+same save rules. `scripts/agent_time.py` reads T3 Code's `statev2.sqlite`
+read-only (`T3_STATE_DB` overrides `~/.t3/userdata/statev2.sqlite`) and keeps
+one value per day: agent-seconds per agent, exact busy time and peak, the busy
+minutes as merged ranges and the peak per 5-minute slot. The page needs those
+last two to combine machines, because their busy time overlaps. A machine
+without T3 Code saves no agent time; its usage still works.
+
+`config/shared-page.json` names the publication, the collections and a label per
 machine; the machine name is the lowercased hostname unless `USAGE_MACHINE` or
-`--machine` says otherwise. The password-free link is deliberately not in the
+`--machine` says otherwise. macOS reports `mac` or `macbook-pro` depending on
+the network, so `aliases` maps such names onto one record name. (Before the
+aliases, the Mac saved every day under both names; the `mac:*` copies were
+deleted on 2026-12-04.) The password-free link is deliberately not in the
 repo, which is public: it is in `data/page/url.txt` on the Mac, and
-`mustry pages info <publication>` shows it. Saving needs the Mustry CLI with
-`pages data` (mustry-cockpit 2b881929 or later), signed in as the page's creator.
+`mustry pages info <publication>` shows it. Saving needs Mustry CLI 0.2.0 or
+later, signed in as the page's creator; an older CLI fails every save with
+`cli_upgrade_required` (the Mac's 0.1.0 did so from 28 Nov to 4 Dec 2026).
+`--page` works from either machine: without the Mac's manifest it republishes
+the configured publication by id.
 
 The sharing service caps a document at 1000 records and 20 MB of save history,
 and the history never shrinks. A run therefore saves only days whose content
 changed since its last successful save (`data/published-<machine>.json`), and
 the CLI's `--if-changed` skips anything the server already holds. A day record
-is 0.5 to 3 KB, so two busy machines use roughly 50 to 100 KB a day: about a year
-before either limit. When one is reached, saves fail with a 413 in the log.
+is 0.5 to 3 KB and an agent-time record 1 to 2 KB, so two busy machines use
+roughly 100 to 200 KB a day and four records: about half a year before either
+limit. When one is reached, saves fail with a 413 in the log.
 Start a fresh page then: remove `publication` from the config and `data/page/`,
 run `--page`, and share the new link.
 

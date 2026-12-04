@@ -4,7 +4,7 @@ Publish this machine's usage to the shared Mustry Pages dashboard.
 
   python3 scripts/publish.py               # save the days that changed
   python3 scripts/publish.py --dry-run     # list them, save nothing
-  python3 scripts/publish.py --page        # publish the page itself (Mac only)
+  python3 scripts/publish.py --page        # publish the page itself
 
 The page is published once and holds no usage. Each machine saves one
 shared-data record per day it has usage for, keyed `<machine>:<YYYY-MM-DD>`,
@@ -15,6 +15,9 @@ The document's save history is capped at 20 MB and never shrinks, so a run
 saves only the days whose content changed since the last successful save
 (tracked in data/published-<machine>.json), and the CLI's --if-changed skips
 anything the server already holds.
+
+Agent time from T3 Code (scripts/agent_time.py) goes to a second collection,
+`agent_collection` in the config, with the same keys and the same rules.
 
 Run ingest.py first: this reads data/monthly/, never the transcripts.
 """
@@ -32,6 +35,7 @@ import sys
 import time
 from pathlib import Path
 
+import agent_time
 import ingest
 
 CONFIG_PATH = ingest.REPO / "config" / "shared-page.json"
@@ -41,8 +45,11 @@ PAUSE = 2.5                    # each save is two gateway calls; the gateway all
 
 
 def machine_name(override: str | None) -> str:
-    name = override or os.environ.get("USAGE_MACHINE") or socket.gethostname().split(".")[0]
-    return name.lower()
+    """The record name for this machine. macOS reports a different hostname depending on
+    the network ("mac" or "macbook-pro"), so the config maps known aliases to one name."""
+    name = (override or os.environ.get("USAGE_MACHINE") or socket.gethostname().split(".")[0]).lower()
+    aliases = json.loads(CONFIG_PATH.read_text()).get("aliases", {}) if CONFIG_PATH.exists() else {}
+    return aliases.get(name, name)
 
 
 def mustry() -> str:
@@ -93,16 +100,29 @@ def load_config() -> dict:
 
 def save_days(machine: str, dry_run: bool, everything: bool) -> int:
     config = load_config()
-    state_path = ingest.DATA / f"published-{machine}.json"
+    failures = save_collection(config, config["collection"], f"published-{machine}.json",
+                               day_records(machine), machine, dry_run, everything)
+    if config.get("agent_collection"):
+        days = agent_time.day_records(machine)
+        if days:
+            failures += save_collection(config, config["agent_collection"], f"published-agent-time-{machine}.json",
+                                        days, machine, dry_run, everything, label="agent time")
+        else:
+            print(f"  {machine}: no T3 Code database at {agent_time.db_path()}, no agent time to save")
+    return failures
+
+
+def save_collection(config: dict, collection: str, state_name: str, days: dict[str, dict],
+                    machine: str, dry_run: bool, everything: bool, label: str = "usage") -> int:
+    state_path = ingest.DATA / state_name
     state = {} if everything or not state_path.exists() else json.loads(state_path.read_text())
     if state.get("publication") != config["publication"]:
         state = {}
     saved = state.setdefault("days", {})
     state["publication"] = config["publication"]
 
-    days = day_records(machine)
     changed = sorted(d for d, v in days.items() if saved.get(d) != digest(v))
-    print(f"  {machine}: {len(days)} days with usage, {len(changed)} to save")
+    print(f"  {machine}: {len(days)} days with {label}, {len(changed)} to save")
     failures = 0
     for i, date in enumerate(changed):
         value = days[date]
@@ -117,7 +137,7 @@ def save_days(machine: str, dry_run: bool, everything: bool) -> int:
         if i:
             time.sleep(PAUSE)
         try:
-            result = cli("pages", "data", "put", config["publication"], config["collection"],
+            result = cli("pages", "data", "put", config["publication"], collection,
                          f"{machine}:{date}", "--file", "-", "--if-changed",
                          stdin=json.dumps(value))
         except RuntimeError as error:
@@ -125,6 +145,7 @@ def save_days(machine: str, dry_run: bool, everything: bool) -> int:
             failures += 1
             continue
         saved[date] = digest(value)
+        ingest.DATA.mkdir(parents=True, exist_ok=True)
         state_path.write_text(json.dumps(state, indent=1, sort_keys=True))
         version = (result.get("record") or {}).get("version")
         print(f"    {date}  {'saved' if result.get('changed') else 'unchanged'}, version {version}")
@@ -140,6 +161,7 @@ def publish_page() -> None:
     }
     shared = {
         "collection": config["collection"],
+        "agent_collection": config.get("agent_collection"),
         "machines": config["machines"],
         "model_labels": {k: v.get("label", k) for k, v in pricing["models"].items()},
         "models": pricing["models"],
@@ -156,8 +178,11 @@ def publish_page() -> None:
     page.write_text(html)
 
     # The CLI keeps its publication manifest beside the file, so later runs update it.
+    # The manifest lives on the machine that first published; elsewhere, name the document.
+    target = [] if (PAGE_DIR / ".mustry-share.json").exists() or "publication" not in config \
+        else ["--id", config["publication"], "--confirm"]
     result = cli("pages", "publish", str(page), "--title", "AI agent usage",
-                 "--ready-selector", '[data-print-ready="true"]')
+                 "--ready-selector", '[data-print-ready="true"]', *target)
     # The repo is public, so the password-free link stays in data/, not in config/.
     url_path = PAGE_DIR / "url.txt"
     if "publication" not in config:
